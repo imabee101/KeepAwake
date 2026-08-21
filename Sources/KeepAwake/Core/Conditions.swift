@@ -17,10 +17,16 @@ struct Conditions: Equatable {
 }
 
 enum SystemState {
+    /// The IOKit service both `clamshellClosed()` and `ConditionWatcher`'s clamshell
+    /// interest notification register against. Caller must `IOObjectRelease` the result.
+    static func ioPMRootDomainService() -> io_service_t? {
+        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
+        return service != IO_OBJECT_NULL ? service : nil
+    }
+
     /// Reads `AppleClamshellState` from IOPMrootDomain. `true` means the lid is closed.
     static func clamshellClosed() -> Bool {
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("IOPMrootDomain"))
-        guard service != IO_OBJECT_NULL else { return false }
+        guard let service = ioPMRootDomainService() else { return false }
         defer { IOObjectRelease(service) }
 
         guard let value = IORegistryEntryCreateCFProperty(

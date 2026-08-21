@@ -31,8 +31,9 @@ final class ManualKeepAwake {
         isActive = false
     }
 
-    /// Called every tick while active so the display assertion follows lid state live,
-    /// even if the lid is opened or closed partway through a manual session.
+    /// Called on every `RuleEngine.reevaluate()` while active so the display assertion
+    /// follows lid state live, even if the lid is opened or closed partway through a
+    /// manual session.
     func updateDisplayAssertion(clamshellClosed: Bool) {
         guard isActive else { return }
         if clamshellClosed {

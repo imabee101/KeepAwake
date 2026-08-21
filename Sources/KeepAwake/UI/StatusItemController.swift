@@ -3,7 +3,7 @@ import AppKit
 /// Owns the `NSStatusItem` and its menu. Purely a view onto `RuleEngine` state — it
 /// never decides anything itself, only reflects `Conditions`/blocker state and forwards
 /// user actions (checkbox clicks) back to the engine.
-final class StatusItemController: NSObject {
+final class StatusItemController: NSObject, NSMenuDelegate {
     private let engine: RuleEngine
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
@@ -35,8 +35,19 @@ final class StatusItemController: NSObject {
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit KeepAwake", action: #selector(quit), keyEquivalent: "q")
             .target = self
+        menu.delegate = self
         statusItem.menu = menu
 
+        render(conditions: engine.conditions)
+    }
+
+    /// Re-reads conditions and refreshes `LoginItem.isLoaded` right when the menu is
+    /// actually opened — catches anything the event-driven watcher missed or hasn't
+    /// caught up to yet (bounded by its 60s backstop), and `LoginItem.isLoaded` in
+    /// particular, since the user can toggle "Launch at Login" from System Settings
+    /// directly. No background poll needed to keep a hidden menu "live".
+    func menuWillOpen(_ menu: NSMenu) {
+        engine.reevaluate()
         render(conditions: engine.conditions)
     }
 
@@ -62,8 +73,9 @@ final class StatusItemController: NSObject {
     }
 
     @objc private func toggleManual() {
+        // setManual already fires engine.onChange -> render(), unconditionally — a
+        // second direct call here would just render the same state twice.
         engine.setManual(!engine.manual.isActive)
-        render(conditions: engine.conditions)
     }
 
     @objc private func toggleLaunchAtLogin() {

@@ -3,7 +3,7 @@ import AppKit
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let engine = RuleEngine()
     private var statusItemController: StatusItemController?
-    private var timer: Timer?
+    private let watcher = ConditionWatcher()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         engine.reconcileOnLaunch()
@@ -14,15 +14,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             controller?.render(conditions: conditions)
         }
 
-        // Single 1s poll re-derives all three conditions fresh every tick — see
-        // RuleEngine.reevaluate(). No separate notification wiring per signal.
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        // Event-driven triggers (AC power, clamshell, display, wake) plus a 60s
+        // backstop — see ConditionWatcher. Each signal re-derives all three
+        // conditions fresh via RuleEngine.reevaluate(); no caching, no debouncing.
+        watcher.onSignal = { [weak self] in
             self?.engine.reevaluate()
         }
+        watcher.start()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        timer?.invalidate()
+        watcher.stop()
         engine.shutdown()
     }
 }
