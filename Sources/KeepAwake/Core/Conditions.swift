@@ -14,6 +14,12 @@ struct Conditions: Equatable {
     var autoRuleShouldBeActive: Bool {
         clamshellClosed && externalDisplayConnected && acPowerConnected
     }
+
+    /// Something is worth keeping lit: the internal panel (lid open), or an attached
+    /// external one. Closed lid with no external display has no display to keep awake.
+    var manualDisplayShouldStayLit: Bool {
+        !clamshellClosed || externalDisplayConnected
+    }
 }
 
 enum SystemState {
@@ -49,6 +55,22 @@ enum SystemState {
             return false
         }
         return displays.contains { CGDisplayIsBuiltin($0) == 0 }
+    }
+
+    /// Reads `SleepDisabled` from IOPMrootDomain — mirrors `clamshellClosed()` exactly
+    /// (same service, same `as? Bool` unwrap, same release pattern). `true` means
+    /// `disablesleep` is currently in effect (the `SleepDisabled` key `pmset -g` reports).
+    /// Unprivileged: this only reads the flag, never writes it — see `DisableSleep`.
+    static func sleepDisabledFlag() -> Bool {
+        guard let service = ioPMRootDomainService() else { return false }
+        defer { IOObjectRelease(service) }
+
+        guard let value = IORegistryEntryCreateCFProperty(
+            service, "SleepDisabled" as CFString, kCFAllocatorDefault, 0
+        )?.takeRetainedValue() as? Bool else {
+            return false
+        }
+        return value
     }
 
     /// True if the Mac is currently drawing from AC power (not battery).

@@ -11,13 +11,14 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     private let clamshellItem = NSMenuItem()
     private let acPowerItem = NSMenuItem()
     private let autoRuleItem = NSMenuItem()
+    private let sleepDisabledItem = NSMenuItem()
     private let manualItem = NSMenuItem(title: "Keep Awake Now", action: #selector(toggleManual), keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
 
     init(engine: RuleEngine) {
         self.engine = engine
         super.init()
-        for item in [externalDisplayItem, clamshellItem, acPowerItem, autoRuleItem] {
+        for item in [externalDisplayItem, clamshellItem, acPowerItem, autoRuleItem, sleepDisabledItem] {
             item.isEnabled = false
         }
         manualItem.target = self
@@ -28,6 +29,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         menu.addItem(clamshellItem)
         menu.addItem(acPowerItem)
         menu.addItem(autoRuleItem)
+        menu.addItem(sleepDisabledItem)
         menu.addItem(.separator())
         menu.addItem(manualItem)
         menu.addItem(.separator())
@@ -56,16 +58,33 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         clamshellItem.title = "Clamshell: \(conditions.clamshellClosed ? "Closed" : "Open")"
         acPowerItem.title = "AC power: \(conditions.acPowerConnected ? "Yes" : "No")"
         autoRuleItem.title = "Automatic rule: \(engine.auto.isActive ? "Active" : "Inactive")"
-        manualItem.state = engine.manual.isActive ? .on : .off
+        // Read fresh, not cached — DisableSleep.shared.isVerifiedActive is only a snapshot
+        // from the last acquire/release edge, so on its own it can't catch the flag being
+        // cleared later by an MDM profile or another tool. Both must agree.
+        let flagCurrentlySet = SystemState.sleepDisabledFlag()
+        sleepDisabledItem.title = "Sleep disabled (system): \(flagCurrentlySet ? "Yes" : "No")"
         loginItem.state = LoginItem.isLoaded ? .on : .off
 
+        // A checkmark that isn't actually backed by the disablesleep flag is exactly what
+        // let the Mac sleep with "Keep Awake Now" on — never show enforced state that
+        // isn't real. The menu checkmark (`manualItem.state`) must agree with the title/icon
+        // below, not just with `engine.manual.isActive`.
+        let isEnforced = engine.manual.isActive && DisableSleep.shared.isVerifiedActive && flagCurrentlySet
         let symbolName: String
         if engine.manual.isActive {
-            symbolName = "cup.and.saucer.fill"
-        } else if engine.auto.isActive {
-            symbolName = "bolt.fill"
+            if isEnforced {
+                manualItem.title = "Keep Awake Now"
+                manualItem.state = .on
+                symbolName = "cup.and.saucer.fill"
+            } else {
+                manualItem.title = "Keep Awake Now — NOT ENFORCED (run scripts/install.sh)"
+                manualItem.state = .mixed
+                symbolName = "exclamationmark.triangle.fill"
+            }
         } else {
-            symbolName = "moon.zzz"
+            manualItem.title = "Keep Awake Now"
+            manualItem.state = .off
+            symbolName = engine.auto.isActive ? "bolt.fill" : "moon.zzz"
         }
         let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "KeepAwake")
         image?.isTemplate = true

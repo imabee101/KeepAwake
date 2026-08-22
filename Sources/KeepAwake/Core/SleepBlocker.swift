@@ -4,18 +4,24 @@ import IOKit.pwr_mgt
 /// `Conditions.autoRuleShouldBeActive` is true — nothing else turns this on or off.
 ///
 /// Two layers, both applied together:
-/// - `disablesleep` via `PrivilegedRunner` — the only mechanism that actually defeats
-///   clamshell-close-induced sleep with an external display attached.
+/// - `disablesleep` via `DisableSleep.acquire(.auto)` — the only mechanism that actually
+///   defeats clamshell-close-induced sleep with an external display attached. Routed
+///   through `DisableSleep` rather than `PrivilegedRunner` directly because `ManualKeepAwake`
+///   now also holds a reason on the same global flag — see `DisableSleep`.
 /// - a `PreventUserIdleSystemSleep` assertion — belt-and-suspenders, and makes the
 ///   active state visible in `pmset -g assertions` under this process's name.
 final class AutoSleepBlocker {
     private(set) var isActive = false
     private let idleSleepAssertion = SystemAssertion()
+    private let disableSleep: DisableSleep
+
+    init(disableSleep: DisableSleep = .shared) {
+        self.disableSleep = disableSleep
+    }
 
     func apply() {
         guard !isActive else { return }
-        StateStore.markDisableSleepApplied(true)
-        PrivilegedRunner.setDisableSleep(true)
+        disableSleep.acquire(.auto)
         idleSleepAssertion.acquire(
             type: kIOPMAssertionTypePreventUserIdleSystemSleep as CFString,
             name: "KeepAwake: clamshell closed + external display + AC power"
@@ -26,8 +32,7 @@ final class AutoSleepBlocker {
     func revert() {
         guard isActive else { return }
         idleSleepAssertion.release()
-        PrivilegedRunner.setDisableSleep(false)
-        StateStore.markDisableSleepApplied(false)
+        disableSleep.release(.auto)
         isActive = false
     }
 }

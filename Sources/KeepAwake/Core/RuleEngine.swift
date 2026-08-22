@@ -26,12 +26,17 @@ final class RuleEngine {
 
     var onChange: ((Conditions) -> Void)?
 
-    /// Must run once at launch, before the watcher starts, to recover from a crash that
-    /// left `disablesleep` set with no live process tracking it.
+    /// Must run once at launch, before the watcher starts, in this order:
+    /// 1. Release any `disablesleep` reasons stranded by a crash (`DisableSleep.releaseAll()`
+    ///    detects this via its own durable marker, not in-memory state a crash discarded).
+    /// 2. If the user had "Keep Awake Now" on, re-apply it from live conditions — the
+    ///    confirmed behaviour is that manual auto-restores across a crash/relaunch/reboot.
+    /// 3. `reevaluate()` as normal — the auto rule re-derives itself fresh regardless of
+    ///    what manual just did.
     func reconcileOnLaunch() {
-        if StateStore.wasDisableSleepApplied {
-            PrivilegedRunner.setDisableSleep(false)
-            StateStore.markDisableSleepApplied(false)
+        DisableSleep.shared.releaseAll()
+        if StateStore.wasManualEnabled {
+            manual.apply(conditions: SystemState.readNow())
         }
         reevaluate()
     }
@@ -41,7 +46,7 @@ final class RuleEngine {
         if conditions.autoRuleShouldBeActive != auto.isActive {
             conditions.autoRuleShouldBeActive ? auto.apply() : auto.revert()
         }
-        manual.updateDisplayAssertion(clamshellClosed: conditions.clamshellClosed)
+        manual.updateDisplayAssertion(conditions: conditions)
 
         if conditions != lastRendered {
             lastRendered = conditions
@@ -50,7 +55,8 @@ final class RuleEngine {
     }
 
     func setManual(_ on: Bool) {
-        on ? manual.apply(clamshellClosed: conditions.clamshellClosed) : manual.revert()
+        on ? manual.apply(conditions: conditions) : manual.revert()
+        StateStore.markManualEnabled(on)
         onChange?(conditions)
     }
 
