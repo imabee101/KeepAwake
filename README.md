@@ -4,68 +4,61 @@
   <img src="docs/icon.png" width="120" alt="KeepAwake icon">
 </p>
 
-<p align="center"><b>Stop your Mac sleeping — with one rule you can read, not a black box.</b></p>
+<p align="center"><b>Keep your Mac awake — screen sleeps normally, zero guessing.</b></p>
 
-KeepAwake is a menu-bar replacement for Amphetamine. Instead of opaque "smart" triggers,
-it runs exactly one automatic rule, always visible in the tray menu:
+KeepAwake is a minimal, honest macOS menu-bar utility that keeps your Mac running
+(including with the lid closed) while letting the display sleep on its normal schedule.
 
-> **External display connected AND clamshell closed AND AC power connected → don't sleep.**
-> Any one of those false → stock macOS behavior, zero interference.
+No lid-open heuristics. No external-display rules. No hidden conditions.
 
-Plus a manual **Keep Awake Now** toggle for on-demand use. It keeps the system running but
-only keeps a display lit while the lid is open — close the lid and a display always sleeps
-on its own schedule again, never held lit for no reason.
+## What it does
 
-## Why this exists
-
-Plain sleep-prevention APIs — what most "keep awake" tools, including Amphetamine's base
-mode, use — don't reliably survive a closed lid. The only mechanism that actually works is
-toggling macOS's `disablesleep` flag, which needs root, so KeepAwake installs a sudoers
-rule scoped to *exactly* two commands (`pmset -a disablesleep 1` / `... 0`) — nothing else,
-ever. See [`Sources/KeepAwake/Core/SleepBlocker.swift`](Sources/KeepAwake/Core/SleepBlocker.swift).
+- **Keep Mac Awake** — one toggle that sets macOS `disablesleep 1` (via a narrowly-scoped
+  sudoers rule) and holds a `PreventUserIdleSystemSleep` assertion. **Never** acquires a
+  display-sleep assertion, so your screen always sleeps normally.
+- **Keep Awake For...** — optional auto-off timer (Indefinitely, 30m, 1h, 2h, 4h, 8h)
+  with a live countdown in the menu.
+- **Sleep Display Now** — immediately turns off the screen (`pmset displaysleepnow`)
+  without sleeping the Mac.
+- **Honest status & verification** — reads macOS's live `SleepDisabled` flag from
+  `IOPMrootDomain` after every change. If `pmset` fails or the sudoers rule is missing,
+  it shows a warning icon and the real error instead of pretending it's active.
+- **Self-healing watchdog** — on wake and every 30s while active, verifies `SleepDisabled`
+  is still `1` and re-applies it if anything cleared it.
+- **Crash-safe** — writes a marker before setting `disablesleep 1` and resets it on next
+  launch if the app ever crashed.
 
 ## Install
 
-    git clone https://github.com/imabee101/KeepAwake.git
-    cd KeepAwake
-    ./scripts/build.sh      # compiles + assembles KeepAwake.app — no privileges needed
-    ./scripts/install.sh    # installs to /Applications + LaunchAgent + sudoers rule
-                             # (one native admin-auth prompt — run it yourself, not headless)
+```bash
+git clone https://github.com/imabee101/KeepAwake.git
+cd KeepAwake
+./scripts/build.sh      # compiles + assembles KeepAwake.app (no privileges)
+./scripts/install.sh    # installs to /Applications, sudoers rule, then LaunchAgent
+```
 
-Requires macOS 13+ and the Xcode command line tools (`swift build`). No Xcode project, no
-third-party dependencies, no App Store, no Developer ID — plain Swift Package Manager.
+Requires macOS 13+ and Xcode Command Line Tools (`swift build`).
+`install.sh` installs `/etc/sudoers.d/com.imabee.keepawake` **before** launching the app,
+scoped exclusively to:
 
-## Using it
+- `/usr/bin/pmset -a disablesleep 1`
+- `/usr/bin/pmset -a disablesleep 0`
 
-Click the tray icon (moon / bolt / cup, depending on state):
+## Verify
 
-| Menu item | Meaning |
-|---|---|
-| External display / Clamshell / AC power | Live readout of the three raw conditions |
-| Automatic rule | Whether the rule is currently active (read-only) |
-| Keep Awake Now | Manual on-demand toggle, independent of the automatic rule |
-| Launch at Login | Loads/unloads the LaunchAgent |
+```bash
+pmset -g | grep -i SleepDisabled
+pmset -g assertions
+```
 
-## How it works
+## Test
 
-- **`RuleEngine`** re-reads all three conditions fresh every second and drives the rule —
-  no caching, no debouncing, nothing implied.
-- **`AutoSleepBlocker`** holds `disablesleep=1` (defeats clamshell-close sleep) plus a
-  `PreventUserIdleSystemSleep` assertion, visible in `pmset -g assertions`.
-- **`StateStore`** marks whenever `disablesleep` is set, *before* the privileged call runs.
-  A crash leaves that marker on disk; the next launch clears the flag before doing anything
-  else, so a crash can never leave your Mac silently unable to sleep.
-- `kill -9` still bypasses that (an OS-level limit) — the LaunchAgent relaunches within
-  seconds into the same reconciliation path, and `uninstall.sh` force-clears the flag as a
-  hard backstop regardless of believed state.
-
-Full invariants and file map live in [`CLAUDE.md`](CLAUDE.md).
-
-## Verify it's actually working
-
-    pmset -g | grep -i SleepDisabled    # primary mechanism
-    pmset -g assertions                 # secondary, process-attributed
+```bash
+swift test
+```
 
 ## Uninstall
 
-    ./scripts/uninstall.sh    # clears disablesleep, removes the LaunchAgent + sudoers rule
+```bash
+./scripts/uninstall.sh
+```

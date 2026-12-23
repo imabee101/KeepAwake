@@ -1,29 +1,37 @@
 import Foundation
 
-/// Durable marker of whether *we* currently have `disablesleep` set to 1.
-///
-/// `disablesleep` is a global, process-lifetime-independent system flag — it survives
-/// a crash of this app. The marker lets a fresh launch tell "I left this set and never
-/// cleared it" apart from "this was never touched", so it can reconcile instead of
-/// trusting in-memory state that a crash just discarded.
-enum StateStore {
-    private static let directory: URL = {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("KeepAwake", isDirectory: true)
-    }()
+protocol MarkerStoring: AnyObject {
+    var wasDisableSleepApplied: Bool { get }
+    func setDisableSleepApplied(_ applied: Bool)
+}
 
-    private static let markerFile = directory.appendingPathComponent("disablesleep.applied")
+/// Durable marker tracking whether KeepAwake set `disablesleep` to 1.
+/// `disablesleep` is a global macOS flag that survives crashes, so on the next
+/// launch we check this marker and force-clear `disablesleep` back to 0.
+final class StateStore: MarkerStoring {
+    static let shared = StateStore()
 
-    static func markDisableSleepApplied(_ applied: Bool) {
+    private let directory: URL
+    private let markerFile: URL
+
+    init(directory: URL? = nil) {
+        let base = directory ?? FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("KeepAwake", isDirectory: true)
+        self.directory = base
+        self.markerFile = base.appendingPathComponent("disablesleep.applied")
+    }
+
+    var wasDisableSleepApplied: Bool {
+        FileManager.default.fileExists(atPath: markerFile.path)
+    }
+
+    func setDisableSleepApplied(_ applied: Bool) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         if applied {
             try? "1".write(to: markerFile, atomically: true, encoding: .utf8)
         } else {
             try? FileManager.default.removeItem(at: markerFile)
         }
-    }
-
-    static var wasDisableSleepApplied: Bool {
-        FileManager.default.fileExists(atPath: markerFile.path)
     }
 }

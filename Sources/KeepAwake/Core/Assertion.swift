@@ -1,26 +1,37 @@
 import IOKit.pwr_mgt
 
-/// Thin wrapper around one `IOPMAssertionCreateWithName` / `IOPMAssertionRelease` pair.
-/// Holding an instance means the assertion is live; releasing it (or letting it go out
-/// of scope via `release()`) is the only way it goes away.
+/// Wrapper around one `IOPMAssertionCreateWithName` / `IOPMAssertionRelease` pair.
+/// Only used for `kIOPMAssertionTypePreventUserIdleSystemSleep` so the display
+/// is always allowed to sleep on its normal macOS schedule.
 final class SystemAssertion {
     private var assertionID: IOPMAssertionID = 0
-    private var isHeld = false
+    private(set) var isHeld = false
 
     @discardableResult
     func acquire(type: CFString, name: String) -> Bool {
-        guard !isHeld else { return true }
+        if isHeld { return true }
+        var id: IOPMAssertionID = 0
         let result = IOPMAssertionCreateWithName(
-            type, IOPMAssertionLevel(kIOPMAssertionLevelOn), name as CFString, &assertionID
+            type,
+            IOPMAssertionLevel(kIOPMAssertionLevelOn),
+            name as CFString,
+            &id
         )
-        isHeld = (result == kIOReturnSuccess)
+        if result == kIOReturnSuccess {
+            assertionID = id
+            isHeld = true
+        }
         return isHeld
     }
 
     func release() {
         guard isHeld else { return }
         IOPMAssertionRelease(assertionID)
-        isHeld = false
         assertionID = 0
+        isHeld = false
+    }
+
+    deinit {
+        release()
     }
 }

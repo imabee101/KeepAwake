@@ -1,30 +1,48 @@
 import AppKit
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private let engine = RuleEngine()
+    private let manager = AwakeManager()
     private var statusItemController: StatusItemController?
-    private let watcher = ConditionWatcher()
+    private var watchdogTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        engine.reconcileOnLaunch()
+        manager.reconcileOnLaunch()
 
-        let controller = StatusItemController(engine: engine)
+        let controller = StatusItemController(manager: manager)
         statusItemController = controller
-        engine.onChange = { [weak controller] conditions in
-            controller?.render(conditions: conditions)
+        manager.onChange = { [weak controller] in
+            controller?.render()
         }
 
-        // Event-driven triggers (AC power, clamshell, display, wake) plus a 60s
-        // backstop — see ConditionWatcher. Each signal re-derives all three
-        // conditions fresh via RuleEngine.reevaluate(); no caching, no debouncing.
-        watcher.onSignal = { [weak self] in
-            self?.engine.reevaluate()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(systemDidWake),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+
+        // Lightweight watchdog: only acts when Keep Mac Awake is turned on,
+        // handling auto-off timers and re-applying if macOS clears SleepDisabled.
+        let timer = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            self?.manager.verify()
         }
-        watcher.start()
+        timer.tolerance = 5
+        RunLoop.main.add(timer, forMode: .common)
+        watchdogTimer = timer
+    }
+
+    @objc private func systemDidWake() {
+        manager.verify()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        watcher.stop()
-        engine.shutdown()
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(
+            self,
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+        manager.shutdown()
     }
 }
