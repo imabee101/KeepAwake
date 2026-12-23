@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Installs KeepAwake.app to /Applications, registers its LaunchAgent (loaded but not
-# yet set to run at every login — toggle that from the app's tray menu), and installs
-# a sudoers rule scoped to exactly two commands: `pmset -a disablesleep 1` and `... 0`.
-# That sudoers step needs a one-time admin authentication (Touch ID/password) via a
-# native macOS dialog. Run this yourself in your own terminal, not headlessly.
+# Installs KeepAwake.app to /Applications, installs a narrowly-scoped sudoers rule
+# for `pmset -a disablesleep 1|0` FIRST (so the app has permission on its very first
+# launch), and then registers/loads the LaunchAgent.
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -25,6 +23,31 @@ fi
 echo "==> installing $APP_NAME.app to /Applications"
 rm -rf "$APP_DST"
 cp -R "$APP_SRC" "$APP_DST"
+
+echo "==> installing sudoers rule for passwordless 'pmset -a disablesleep' (admin approval required once)"
+SUDOERS_LINE="$(id -un) ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0"
+TMP_SUDOERS="$(mktemp)"
+echo "$SUDOERS_LINE" > "$TMP_SUDOERS"
+
+if ! visudo -cf "$TMP_SUDOERS"; then
+  echo "error: generated sudoers file failed validation, aborting" >&2
+  rm -f "$TMP_SUDOERS"
+  exit 1
+fi
+
+osascript <<OSA
+do shell script "cp '$TMP_SUDOERS' '$SUDOERS_FILE' && chown root:wheel '$SUDOERS_FILE' && chmod 0440 '$SUDOERS_FILE'" with administrator privileges with prompt "KeepAwake needs one-time admin approval so it can silently run only 'pmset -a disablesleep 1|0' — nothing else."
+OSA
+
+rm -f "$TMP_SUDOERS"
+
+echo "==> verifying passwordless pmset works"
+if sudo -n /usr/bin/pmset -a disablesleep 0 >/dev/null 2>&1; then
+  echo "    ok"
+else
+  echo "    error: 'sudo -n /usr/bin/pmset -a disablesleep 0' failed — sudoers rule did not apply" >&2
+  exit 1
+fi
 
 echo "==> writing LaunchAgent"
 mkdir -p "$LAUNCH_AGENT_DIR" "$LOG_DIR"
@@ -60,29 +83,5 @@ echo "==> loading LaunchAgent (this also starts KeepAwake now)"
 launchctl bootout "gui/$(id -u)/$BUNDLE_ID" >/dev/null 2>&1 || true
 launchctl bootstrap "gui/$(id -u)" "$LAUNCH_AGENT_PLIST"
 
-echo "==> installing sudoers rule for passwordless 'pmset -a disablesleep' (admin approval required once)"
-SUDOERS_LINE="$(id -un) ALL=(root) NOPASSWD: /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0"
-TMP_SUDOERS="$(mktemp)"
-echo "$SUDOERS_LINE" > "$TMP_SUDOERS"
-
-if ! visudo -cf "$TMP_SUDOERS"; then
-  echo "error: generated sudoers file failed validation, aborting" >&2
-  rm -f "$TMP_SUDOERS"
-  exit 1
-fi
-
-osascript <<OSA
-do shell script "cp '$TMP_SUDOERS' '$SUDOERS_FILE' && chown root:wheel '$SUDOERS_FILE' && chmod 0440 '$SUDOERS_FILE'" with administrator privileges with prompt "KeepAwake needs one-time admin approval so it can silently run only 'pmset -a disablesleep 1|0' — nothing else."
-OSA
-
-rm -f "$TMP_SUDOERS"
-
-echo "==> verifying passwordless pmset works"
-if sudo -n /usr/bin/pmset -a disablesleep 0 >/dev/null 2>&1; then
-  echo "    ok"
-else
-  echo "    warning: 'sudo -n pmset -a disablesleep 0' failed — sudoers rule may not have installed correctly" >&2
-fi
-
 echo "==> done. $APP_NAME is installed and running now."
-echo "    Open its tray icon (moon/bolt/cup symbol) and check 'Launch at Login' to start it automatically."
+echo "    Click the menu-bar icon (moon/bolt) and toggle 'Keep Mac Awake'."

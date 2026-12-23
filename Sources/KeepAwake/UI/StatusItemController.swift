@@ -1,90 +1,130 @@
 import AppKit
 
-/// Owns the `NSStatusItem` and its menu. Purely a view onto `RuleEngine` state — it
-/// never decides anything itself, only reflects `Conditions`/blocker state and forwards
-/// user actions (checkbox clicks) back to the engine.
+/// Menu-bar view onto `AwakeManager`. Never caches policy or runs sleep logic itself.
 final class StatusItemController: NSObject, NSMenuDelegate {
-    private let engine: RuleEngine
+    private let manager: AwakeManager
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
 
-    private let externalDisplayItem = NSMenuItem()
-    private let clamshellItem = NSMenuItem()
-    private let acPowerItem = NSMenuItem()
-    private let autoRuleItem = NSMenuItem()
-    private let manualItem = NSMenuItem(title: "Keep Awake Now", action: #selector(toggleManual), keyEquivalent: "")
+    private let statusLine = NSMenuItem()
+    private let sleepFlagLine = NSMenuItem()
+    private let timerLine = NSMenuItem()
+    private let toggleItem = NSMenuItem(title: "Keep Mac Awake", action: #selector(toggleAwake), keyEquivalent: "")
+    private let durationRootItem = NSMenuItem(title: "Keep Awake For", action: nil, keyEquivalent: "")
+    private var durationItems: [(DurationOption, NSMenuItem)] = []
+    private let sleepDisplayItem = NSMenuItem(title: "Sleep Display Now", action: #selector(sleepDisplay), keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "Launch at Login", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
 
-    init(engine: RuleEngine) {
-        self.engine = engine
+    init(manager: AwakeManager) {
+        self.manager = manager
         super.init()
-        for item in [externalDisplayItem, clamshellItem, acPowerItem, autoRuleItem] {
+
+        for item in [statusLine, sleepFlagLine, timerLine] {
             item.isEnabled = false
         }
-        manualItem.target = self
+
+        toggleItem.target = self
+        sleepDisplayItem.target = self
         loginItem.target = self
 
+        let durationMenu = NSMenu()
+        for option in DurationOption.allCases {
+            let item = NSMenuItem(title: option.title, action: #selector(selectDuration(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = option
+            durationMenu.addItem(item)
+            durationItems.append((option, item))
+        }
+        durationRootItem.submenu = durationMenu
+
         let menu = NSMenu()
-        menu.addItem(externalDisplayItem)
-        menu.addItem(clamshellItem)
-        menu.addItem(acPowerItem)
-        menu.addItem(autoRuleItem)
+        menu.delegate = self
+        menu.addItem(statusLine)
+        menu.addItem(sleepFlagLine)
+        menu.addItem(timerLine)
         menu.addItem(.separator())
-        menu.addItem(manualItem)
+        menu.addItem(toggleItem)
+        menu.addItem(durationRootItem)
+        menu.addItem(sleepDisplayItem)
         menu.addItem(.separator())
         menu.addItem(loginItem)
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit KeepAwake", action: #selector(quit), keyEquivalent: "q")
-            .target = self
-        menu.delegate = self
+        let quitItem = NSMenuItem(title: "Quit KeepAwake", action: #selector(quit), keyEquivalent: "q")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
         statusItem.menu = menu
-
-        render(conditions: engine.conditions)
+        render()
     }
 
-    /// Re-reads conditions and refreshes `LoginItem.isLoaded` right when the menu is
-    /// actually opened — catches anything the event-driven watcher missed or hasn't
-    /// caught up to yet (bounded by its 60s backstop), and `LoginItem.isLoaded` in
-    /// particular, since the user can toggle "Launch at Login" from System Settings
-    /// directly. No background poll needed to keep a hidden menu "live".
     func menuWillOpen(_ menu: NSMenu) {
-        engine.reevaluate()
-        render(conditions: engine.conditions)
+        manager.verify()
+        render()
     }
 
-    func render(conditions: Conditions) {
-        externalDisplayItem.title = "External display: \(conditions.externalDisplayConnected ? "Yes" : "No")"
-        clamshellItem.title = "Clamshell: \(conditions.clamshellClosed ? "Closed" : "Open")"
-        acPowerItem.title = "AC power: \(conditions.acPowerConnected ? "Yes" : "No")"
-        autoRuleItem.title = "Automatic rule: \(engine.auto.isActive ? "Active" : "Inactive")"
-        manualItem.state = engine.manual.isActive ? .on : .off
+    func render() {
+        let sleepDisabled = manager.isSystemSleepDisabledNow
+
+        switch manager.state {
+        case .awake:
+            statusLine.title = "Status: Awake (screen sleeps normally)"
+        case .off:
+            statusLine.title = "Status: Normal sleep"
+        case .error(let message):
+            statusLine.title = "Error: \(message)"
+        }
+
+        sleepFlagLine.title = "System sleep: \(sleepDisabled ? "Disabled" : "Enabled")"
+
+        if let remaining = manager.remainingTimeText() {
+            timerLine.title = "Auto-off: \(remaining)"
+            timerLine.isHidden = false
+        } else {
+            timerLine.isHidden = true
+        }
+
+        toggleItem.state = manager.desiredAwake ? .on : .off
         loginItem.state = LoginItem.isLoaded ? .on : .off
+        loginItem.isEnabled = LoginItem.isRegistered
+
+        for (option, item) in durationItems {
+            item.state = (option == manager.activeDuration) ? .on : .off
+        }
 
         let symbolName: String
-        if engine.manual.isActive {
-            symbolName = "cup.and.saucer.fill"
-        } else if engine.auto.isActive {
+        switch manager.state {
+        case .awake:
             symbolName = "bolt.fill"
-        } else {
+        case .off:
             symbolName = "moon.zzz"
+        case .error:
+            symbolName = "exclamationmark.triangle.fill"
         }
+
         let image = NSImage(systemSymbolName: symbolName, accessibilityDescription: "KeepAwake")
         image?.isTemplate = true
         statusItem.button?.image = image
     }
 
-    @objc private func toggleManual() {
-        // setManual already fires engine.onChange -> render(), unconditionally — a
-        // second direct call here would just render the same state twice.
-        engine.setManual(!engine.manual.isActive)
+    @objc private func toggleAwake() {
+        manager.toggle()
+    }
+
+    @objc private func selectDuration(_ sender: NSMenuItem) {
+        guard let option = sender.representedObject as? DurationOption else { return }
+        manager.enable(duration: option)
+    }
+
+    @objc private func sleepDisplay() {
+        manager.sleepDisplayNow()
     }
 
     @objc private func toggleLaunchAtLogin() {
         LoginItem.setLoaded(!LoginItem.isLoaded)
-        render(conditions: engine.conditions)
+        render()
     }
 
     @objc private func quit() {
-        engine.shutdown()
+        manager.shutdown()
         NSApp.terminate(nil)
     }
 }
